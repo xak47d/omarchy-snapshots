@@ -11,8 +11,8 @@ import "Model.js" as Model
 // lists what is on disk.
 Panel {
   id: root
-  moduleName: "ianswope.snapshots"
-  ipcTarget: "ianswope.snapshots"
+  moduleName: "xak47d.snapshots"
+  ipcTarget: "xak47d.snapshots"
   manageIpc: false
 
   property int selectedIndex: 0
@@ -21,6 +21,13 @@ Panel {
   property string confirmKind: ""
   property string confirmConfig: ""
   property int confirmNumber: 0
+  // The create form, and the console that shows what a privileged action
+  // printed. Both are modal over the panel for the same reason the confirm
+  // dialog is: while one is up it owns the keyboard.
+  property bool createOpen: false
+  property string createDescription: ""
+  property string createConfig: ""
+  property bool outputOpen: false
 
   readonly property color foreground: bar ? bar.foreground : Color.foreground
   readonly property color urgent: bar ? bar.urgent : Color.urgent
@@ -29,24 +36,30 @@ Panel {
 
   readonly property var items: snapshots.navItems
   readonly property bool confirming: confirmKind !== ""
+  readonly property bool modalOpen: confirming || createOpen || outputOpen
+  readonly property var fixItems: (items || []).filter(function(i) { return i.kind === "fix" })
   readonly property bool countVisible: snapshots.showCount && snapshots.barCountText !== ""
 
   readonly property string confirmMessage: {
     if (confirmKind === "restore")
-      return "Open the restore tool? It rewrites which snapshot this machine boots into."
+      return "Open the restore tool? It picks a snapshot to boot into, so it runs in a terminal — it is interactive and ends by offering to reboot."
     if (confirmKind === "delete")
       return "Delete snapshot #" + confirmNumber + " from '" + confirmConfig + "'? This cannot be undone."
-        + (snapshots.canModify(confirmConfig) ? "" : "\n\nThis config needs sudo, so it opens a terminal.")
+        + (snapshots.canModify(confirmConfig) ? "" : "\n\nThis config is not yours to change, so it will ask for authorisation.")
     if (confirmKind === "grant")
-      return "Grant your user read access to the '" + confirmConfig + "' config?\n\n"
-        + snapshots.grantCommandFor(confirmConfig) + "\n\nThis replaces that config's ALLOW_USERS."
+      return "Grant " + snapshots.currentUser + " read access to the '" + confirmConfig + "' config?\n\n"
+        + "This adds your user to that config's ALLOW_USERS and turns on SYNC_ACL, leaving any other user already listed in place."
+    if (confirmKind === "kernels")
+      return "Restore the kernel and initramfs from snapshot #" + confirmNumber + "?\n\n"
+        + "This copies those files back into /boot and changes nothing else. It is not a rollback, and it reboots nothing."
     return ""
   }
 
   readonly property string confirmAction: {
-    if (confirmKind === "restore") return "Open"
+    if (confirmKind === "restore") return "Open a terminal"
     if (confirmKind === "delete") return "Delete"
-    return "Run in a terminal"
+    if (confirmKind === "kernels") return "Restore kernels"
+    return "Grant"
   }
 
   // Only a real failure recolours the bar. An ungranted config is the stock
@@ -86,16 +99,9 @@ Panel {
     if (!item) return
     if (item.kind === "snapshot") snapshots.browse(item)
     else if (item.kind === "grant") askGrant(item.config)
-    else if (item.kind === "create") snapshots.createSnapshot()
+    else if (item.kind === "fix") snapshots.fixIssue(item)
+    else if (item.kind === "create") openCreate()
     else if (item.kind === "restore") askRestore()
-  }
-
-  function selectKind(kind) {
-    var item = Model.itemOfKind(items, kind)
-    if (!item) return
-    cursorActive = true
-    selectedIndex = item.navIndex
-    scrollCursorIntoView()
   }
 
   function askRestore() {
@@ -110,6 +116,35 @@ Panel {
     confirmConfig = configName
     confirmKind = "grant"
     confirmDialog.selectedIndex = 0
+  }
+
+  function askKernels(item) {
+    if (!item || item.kind !== "snapshot") return
+    if (!snapshots.canRestoreKernels) {
+      snapshots.actionStatus = "limine-snapper-restore is not installed"
+      return
+    }
+    confirmConfig = item.config
+    confirmNumber = item.number
+    confirmKind = "kernels"
+    confirmDialog.selectedIndex = 0
+  }
+
+  // Creating asks for a description first rather than firing immediately: the
+  // label is the only thing that tells a snapshot taken now apart from the
+  // dozen the timeline took, and typing one is cheaper than reading dates.
+  function openCreate() {
+    createDescription = ""
+    createConfig = ""
+    createOpen = true
+    outputOpen = false
+  }
+
+  function submitCreate() {
+    var description = createField.text
+    var configName = createConfig
+    createOpen = false
+    snapshots.createSnapshot(description, configName)
   }
 
   function askDelete(item) {
@@ -134,6 +169,7 @@ Panel {
     if (kind === "restore") snapshots.restore()
     else if (kind === "grant") snapshots.grantReadAccess(configName)
     else if (kind === "delete") snapshots.deleteSnapshot(configName, number)
+    else if (kind === "kernels") snapshots.restoreKernels(number)
   }
 
   function scrollItemIntoView(item) {
@@ -167,14 +203,28 @@ Panel {
   implicitWidth: button.implicitWidth
   implicitHeight: button.implicitHeight
 
-  onConfirmingChanged: if (!confirming && opened) Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  onModalOpenChanged: if (!modalOpen && opened) Qt.callLater(function() { keyCatcher.forceActiveFocus() })
 
   onOpenedChanged: if (opened) {
     cursorActive = false
     cancelConfirm()
+    createOpen = false
+    outputOpen = false
     if (panelFlick) panelFlick.contentY = 0
     snapshots.refresh()
     Qt.callLater(function() { keyCatcher.forceActiveFocus() })
+  }
+
+  // A privileged action opens the console as it starts, so the output arrives
+  // in front of the person who asked for it rather than behind a keystroke
+  // they would have to know about.
+  Connections {
+    target: snapshots
+    function onActionStarted(label) {
+      root.createOpen = false
+      root.cancelConfirm()
+      root.outputOpen = true
+    }
   }
 
   Service {
@@ -260,7 +310,7 @@ Panel {
       // from accepting events so they reach the focused dialog instead. Without
       // it the dialog is visible but deaf, and Enter escapes to the surface
       // underneath.
-      blocked: root.confirming
+      blocked: root.modalOpen
       onMoveRequested: function(dx, dy) {
         if (!root.cursorActive) { root.cursorActive = true; return }
         root.moveCursor(dx, dy)
@@ -275,7 +325,9 @@ Panel {
       onTextKey: function(t) {
         if (t === "r") snapshots.refresh()
         else if (t === "y") { var s = root.selectedItem(); if (s && s.kind === "snapshot") snapshots.copyPath(s) }
-        else if (t === "c") root.selectKind("create")
+        else if (t === "c") root.openCreate()
+        else if (t === "K") root.askKernels(root.selectedItem())
+        else if (t === "o") root.outputOpen = snapshots.actionLabel !== ""
         else if (t === "R") root.askRestore()
       }
 
@@ -323,9 +375,10 @@ Panel {
           spacing: Style.space(6)
           visible: faults.length > 0
 
-          readonly property var faults: (snapshots.issues || []).filter(function(i) {
-            return i.level === "critical" || i.level === "warn"
-          })
+          // Only the ones with nothing to press. A stopped timer is drawn as
+          // a row in the list below, where it can be acted on, and printing it
+          // here as well would say the same thing twice.
+          readonly property var faults: Model.plainIssues(snapshots.issues)
 
           Repeater {
             model: faultColumn.faults
@@ -377,6 +430,34 @@ Panel {
           width: panelFlick.width
           spacing: Style.space(12)
 
+          // Faults first, and only the ones a single command repairs. These
+          // are the rows that answer the question the widget exists to ask, so
+          // they sit above the snapshot list rather than under it.
+          Column {
+            width: column.width
+            spacing: Style.space(4)
+            visible: root.fixItems.length > 0
+
+            PanelSectionHeader {
+              text: "NEEDS FIXING"
+              foreground: root.urgent
+              fontFamily: root.fontFamily
+            }
+
+            Repeater {
+              model: root.fixItems
+              Loader {
+                required property var modelData
+                width: column.width
+                sourceComponent: fixComponent
+                onLoaded: {
+                  item.entry = modelData
+                  item.width = column.width
+                }
+              }
+            }
+          }
+
           Repeater {
             model: snapshots.configs
             ConfigSection {
@@ -401,21 +482,25 @@ Panel {
           width: parent.width
           kind: "create"
           label: "Create a snapshot now"
-          hint: "runs omarchy-snapshot create in a terminal"
+          hint: snapshots.canElevate
+            ? "names it, snapshots every config, and reports back here"
+            : "opens a terminal — " + snapshots.elevateBlockedReason
         }
 
         ActionRow {
           width: parent.width
           kind: "restore"
           label: "Restore from a snapshot…"
-          hint: "opens the limine restore tool"
+          // The one thing that still leaves the panel, and the row says so
+          // rather than letting the terminal be a surprise.
+          hint: "opens the limine restore tool in a terminal"
           destructive: true
         }
 
         Text {
           textFormat: Text.PlainText
           width: parent.width
-          text: "enter browse · y copy · x delete · c create · shift+R restore"
+          text: "enter browse · y copy · x delete · c create · shift+K kernels · shift+R restore"
           color: Qt.darker(root.dim, 1.15)
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption
@@ -438,6 +523,253 @@ Panel {
         fontFamily: root.fontFamily
         onCanceled: root.cancelConfirm()
         onConfirmed: root.acceptConfirm()
+      }
+
+      // The create form. A snapshot with no label is a row that says only when
+      // it happened, so the description is asked for here rather than being
+      // fixed at the Omarchy version the way `omarchy-snapshot create` fixes it.
+      Item {
+        id: createDialog
+        anchors.fill: parent
+        z: 11
+        visible: root.createOpen
+        focus: root.createOpen
+
+        // PanelKeyCatcher does not accept the key that reaches onTextKey, so
+        // the `c` that opens this form is still travelling when the form
+        // appears and lands in the field as its first character. Take focus
+        // and clear on a one-shot timer instead: it runs after that event is
+        // done being delivered, which the callLater it replaces did not.
+        onVisibleChanged: if (visible) focusTimer.restart()
+
+        Timer {
+          id: focusTimer
+          interval: 20
+          repeat: false
+          onTriggered: {
+            createField.text = ""
+            root.createDescription = ""
+            createField.forceActiveFocus()
+          }
+        }
+
+        Keys.onPressed: function(event) {
+          if (event.key === Qt.Key_Escape) { root.createOpen = false; event.accepted = true }
+        }
+
+        Rectangle {
+          anchors.fill: parent
+          color: Util.alpha(Color.background, 0.7)
+          MouseArea { anchors.fill: parent; onClicked: root.createOpen = false }
+
+          BorderSurface {
+            id: createCard
+            width: Math.min(parent.width - Style.space(32), Style.space(370))
+            height: createCard.contentTopInset + createCard.contentBottomInset + createColumn.implicitHeight
+            anchors.centerIn: parent
+            color: Color.background
+            borderSpec: Border.flat(Color.accent, Style.normalBorderWidth)
+            padding: Style.space(18)
+            radius: Style.cornerRadius
+
+            MouseArea { anchors.fill: parent; onClicked: {} }
+
+            Column {
+              id: createColumn
+              anchors.top: parent.top
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.topMargin: createCard.contentTopInset
+              anchors.leftMargin: createCard.contentLeftInset
+              anchors.rightMargin: createCard.contentRightInset
+              spacing: Style.space(12)
+
+              Text {
+                textFormat: Text.PlainText
+                width: parent.width
+                text: "Create a snapshot"
+                color: root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.title
+              }
+
+              TextField {
+                id: createField
+                width: parent.width
+                foreground: root.foreground
+                placeholderText: "Description — blank uses the Omarchy version"
+                // Deliberately unbound: a TextField the user types into drops
+                // a binding on `text`, so the field owns its own contents and
+                // the panel reads them back on submit.
+                onTextChanged: root.createDescription = text
+                onAccepted: root.submitCreate()
+                Keys.onEscapePressed: function(event) { root.createOpen = false; event.accepted = true }
+              }
+
+              Dropdown {
+                width: parent.width
+                label: "Config"
+                fontFamily: root.fontFamily
+                value: root.createConfig
+                options: {
+                  var opts = [{ value: "", label: "All configs" }]
+                  ;(snapshots.configs || []).forEach(function(c) {
+                    opts.push({ value: c.name, label: c.name + "  " + c.subvolume })
+                  })
+                  return opts
+                }
+                onChanged: function(v) { root.createConfig = v }
+              }
+
+              Row {
+                anchors.right: parent.right
+                spacing: Style.space(10)
+
+                DialogButton {
+                  text: "Cancel"
+                  onActivated: root.createOpen = false
+                }
+
+                DialogButton {
+                  text: "Create"
+                  emphasised: true
+                  onActivated: root.submitCreate()
+                }
+              }
+            }
+          }
+        }
+      }
+
+      // What the action printed. This is the terminal window the widget used
+      // to open, minus the window: same output, same exit status, in the panel
+      // that asked for it — and it stays put after the command exits so a
+      // refusal can actually be read.
+      Item {
+        id: outputConsole
+        anchors.fill: parent
+        z: 12
+        visible: root.outputOpen
+        focus: root.outputOpen
+
+        Keys.onPressed: function(event) {
+          if (event.key === Qt.Key_Escape || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            root.outputOpen = false
+            event.accepted = true
+          }
+        }
+
+        Rectangle {
+          anchors.fill: parent
+          color: Util.alpha(Color.background, 0.85)
+          MouseArea { anchors.fill: parent; onClicked: root.outputOpen = false }
+
+          BorderSurface {
+            id: outputCard
+            width: parent.width - Style.space(20)
+            height: parent.height - Style.space(20)
+            anchors.centerIn: parent
+            color: Color.background
+            borderSpec: Border.flat(snapshots.actionFailed ? root.urgent : Color.accent, Style.normalBorderWidth)
+            padding: Style.space(14)
+            radius: Style.cornerRadius
+
+            MouseArea { anchors.fill: parent; onClicked: {} }
+
+            Text {
+              id: outputTitle
+              textFormat: Text.PlainText
+              anchors.top: parent.top
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.topMargin: outputCard.contentTopInset
+              anchors.leftMargin: outputCard.contentLeftInset
+              anchors.rightMargin: outputCard.contentRightInset
+              text: snapshots.actionLabel
+              color: root.foreground
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.body
+              elide: Text.ElideRight
+            }
+
+            Text {
+              id: outputState
+              textFormat: Text.PlainText
+              anchors.top: outputTitle.bottom
+              anchors.topMargin: Style.space(2)
+              anchors.left: outputTitle.left
+              anchors.right: outputTitle.right
+              text: {
+                if (snapshots.actionRunning) return "running…"
+                if (!snapshots.actionComplete) return ""
+                if (snapshots.actionExit === 0) return "finished"
+                if (snapshots.actionExit === 126) return "authorisation declined"
+                if (snapshots.actionExit === 127) return "pkexec could not authorise this — is a polkit agent running?"
+                return "failed — exit " + snapshots.actionExit
+              }
+              color: snapshots.actionFailed ? root.urgent : root.dim
+              font.family: root.fontFamily
+              font.pixelSize: Style.font.caption
+              wrapMode: Text.WordWrap
+            }
+
+            Flickable {
+              id: outputFlick
+              anchors.top: outputState.bottom
+              anchors.topMargin: Style.space(10)
+              anchors.bottom: outputButtons.top
+              anchors.bottomMargin: Style.space(10)
+              anchors.left: outputTitle.left
+              anchors.right: outputTitle.right
+              contentWidth: width
+              contentHeight: outputText.implicitHeight
+              clip: true
+              boundsBehavior: Flickable.StopAtBounds
+              ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+
+              // Follow the tail while it runs, the way watching a terminal did.
+              onContentHeightChanged: if (snapshots.actionRunning)
+                contentY = Math.max(0, contentHeight - height)
+
+              Text {
+                id: outputText
+                textFormat: Text.PlainText
+                width: outputFlick.width
+                text: snapshots.actionOutput === "" ? "(no output yet)" : snapshots.actionOutput
+                color: snapshots.actionOutput === "" ? root.dim : root.foreground
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+              }
+            }
+
+            Row {
+              id: outputButtons
+              anchors.right: outputTitle.right
+              anchors.bottom: parent.bottom
+              anchors.bottomMargin: outputCard.contentBottomInset
+              spacing: Style.space(10)
+
+              // pkexec had nothing to authenticate with, or was told no. The
+              // command is still the command, so offer the way that has always
+              // worked rather than leaving a dead end.
+              DialogButton {
+                visible: snapshots.actionNeedsTerminal
+                text: "Run in a terminal"
+                onActivated: {
+                  snapshots.runFallbackInTerminal()
+                  root.outputOpen = false
+                }
+              }
+
+              DialogButton {
+                text: snapshots.actionRunning ? "Hide" : "Close"
+                emphasised: true
+                onActivated: root.outputOpen = false
+              }
+            }
+          }
+        }
       }
     }
   }
@@ -666,6 +998,104 @@ Panel {
     }
   }
 
+  Component {
+    id: fixComponent
+
+    CursorSurface {
+      id: fixRow
+      property var entry: null
+
+      hasCursor: root.cursorActive && entry && root.selectedIndex === entry.navIndex
+      foreground: root.urgent
+      implicitHeight: fixContent.implicitHeight + Style.space(10)
+
+      onEntryChanged: if (entry) root.registerRow(entry.navIndex, fixRow)
+
+      MouseArea {
+        anchors.fill: parent
+        hoverEnabled: true
+        cursorShape: Qt.PointingHandCursor
+        onEntered: {
+          root.cursorActive = true
+          if (fixRow.entry) root.selectedIndex = fixRow.entry.navIndex
+        }
+        onClicked: snapshots.fixIssue(fixRow.entry)
+      }
+
+      Column {
+        id: fixContent
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.verticalCenter: parent.verticalCenter
+        anchors.leftMargin: Style.space(8)
+        anchors.rightMargin: Style.space(8)
+        spacing: Style.space(2)
+
+        Text {
+          textFormat: Text.PlainText
+          width: parent.width
+          text: fixRow.entry ? fixRow.entry.text : ""
+          color: root.levelColor(fixRow.entry ? fixRow.entry.level : "warn")
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.bodySmall
+          wrapMode: Text.WordWrap
+        }
+
+        Text {
+          textFormat: Text.PlainText
+          width: parent.width
+          // Name the command rather than the outcome: this row runs something
+          // as root, and what it runs should not be a surprise.
+          text: {
+            if (!fixRow.entry) return ""
+            if (fixRow.entry.unit) return "Enter to run: systemctl enable --now " + fixRow.entry.unit
+            if (fixRow.entry.cleanupConfig) return "Enter to run: snapper -c " + fixRow.entry.cleanupConfig + " cleanup number"
+            return ""
+          }
+          color: root.dim
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.caption
+          // Wrapped, not elided: this is the command about to run as root, and
+          // a unit name cut off mid-word is the half that matters.
+          wrapMode: Text.WrapAtWordBoundaryOrAnywhere
+        }
+      }
+    }
+  }
+
+  // The confirm dialog's button, reused so the create form and the console do
+  // not each invent their own.
+  component DialogButton: BorderSurface {
+    id: dialogButton
+    property string text: ""
+    property bool emphasised: false
+    signal activated()
+
+    width: Style.space(112)
+    height: Style.space(34)
+    color: dialogButtonArea.containsMouse ? Util.alpha(root.foreground, 0.08) : "transparent"
+    borderSpec: Border.flat(dialogButton.emphasised ? Color.accent : Util.alpha(root.foreground, 0.38),
+                            Style.normalBorderWidth)
+    radius: 0
+
+    Text {
+      textFormat: Text.PlainText
+      anchors.centerIn: parent
+      text: dialogButton.text
+      color: dialogButton.emphasised ? Color.accent : root.foreground
+      font.family: root.fontFamily
+      font.pixelSize: Style.font.caption
+    }
+
+    MouseArea {
+      id: dialogButtonArea
+      anchors.fill: parent
+      hoverEnabled: true
+      cursorShape: Qt.PointingHandCursor
+      onClicked: dialogButton.activated()
+    }
+  }
+
   component ActionRow: CursorSurface {
     id: actionRow
     property string kind: ""
@@ -690,7 +1120,7 @@ Panel {
         if (actionRow.entry) root.selectedIndex = actionRow.entry.navIndex
       }
       onClicked: {
-        if (actionRow.kind === "create") snapshots.createSnapshot()
+        if (actionRow.kind === "create") root.openCreate()
         else if (actionRow.kind === "restore") root.askRestore()
       }
     }

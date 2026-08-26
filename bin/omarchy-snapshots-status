@@ -169,8 +169,53 @@ limine_json=$(jq -n \
     restoreMethod: $restoreMethod,
     limitUsagePercent: ($limitUsagePercent | tonumber? // 0)}')
 
+# ----------------------------------------------------------------- tools
+
+# What the panel is allowed to offer. Every privileged action goes through
+# pkexec, so without it the panel falls back to handing the command to a
+# terminal — and it says which of the two it is doing rather than presenting a
+# button that turns out to do nothing.
+have() { command -v "$1" >/dev/null 2>&1 && echo true || echo false; }
+
+# Absolute, because the panel compares it with the path it invokes.
+ADMIN=$(realpath -- "$(dirname -- "${BASH_SOURCE[0]}")/omarchy-snapshots-admin" 2>/dev/null)
+[[ -n $ADMIN ]] || ADMIN="$(dirname -- "${BASH_SOURCE[0]}")/omarchy-snapshots-admin"
+
+# pkexec runs this script as root from the user's home, so a copy that anyone
+# else can write is a copy anyone else can run as root. ~/.config is the user's
+# own, which makes this a check against a mode that got loosened rather than a
+# likely attack — but the panel disables privileged actions when it fails, and
+# a check that costs one stat is worth the case where it is not.
+admin_safe=false
+if [[ -x $ADMIN ]]; then
+  admin_mode=$(stat -c '%a' -- "$ADMIN" 2>/dev/null)
+  admin_dir_mode=$(stat -c '%a' -- "$(dirname -- "$ADMIN")" 2>/dev/null)
+  admin_owner=$(stat -c '%u' -- "$ADMIN" 2>/dev/null)
+  if [[ ${admin_mode: -2:1} =~ ^[0-5]$ && ${admin_mode: -1} =~ ^[0-5]$ ]] \
+    && [[ ${admin_dir_mode: -2:1} =~ ^[0-5]$ && ${admin_dir_mode: -1} =~ ^[0-5]$ ]] \
+    && [[ $admin_owner == "$(id -u)" || $admin_owner == 0 ]]; then
+    admin_safe=true
+  fi
+fi
+
+tools_json=$(jq -n \
+  --arg adminPath "$ADMIN" \
+  --argjson pkexec "$(have pkexec)" \
+  --argjson adminPresent "$([[ -x $ADMIN ]] && echo true || echo false)" \
+  --argjson adminSafe "$admin_safe" \
+  --argjson limineRestore "$(have limine-snapper-restore)" \
+  --argjson omarchySnapshot "$(have omarchy-snapshot)" \
+  --argjson terminal "$(have omarchy-launch-floating-terminal-with-presentation)" \
+  --argjson fileManager "$(have nautilus)" \
+  --argjson clipboard "$(have wl-copy)" \
+  '{pkexec: $pkexec, adminPath: $adminPath, adminPresent: $adminPresent,
+    adminSafe: $adminSafe, limineRestore: $limineRestore,
+    omarchySnapshot: $omarchySnapshot, terminal: $terminal,
+    fileManager: $fileManager, clipboard: $clipboard}')
+
 jq -n --argjson now "$NOW" --argjson configs "$configs_json" \
       --argjson units "$units_json" --argjson limine "$limine_json" \
+      --argjson tools "$tools_json" \
       --arg user "${USER:-$(id -un)}" \
   '{ok: true, error: "", now: $now, user: $user,
-    configs: $configs, units: $units, limine: $limine}'
+    configs: $configs, units: $units, limine: $limine, tools: $tools}'

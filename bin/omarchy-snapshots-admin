@@ -1,0 +1,184 @@
+#!/bin/bash
+
+# Every action the panel cannot do unprivileged, in one place, run as root.
+#
+# The panel invokes this through pkexec, so one authentication covers one
+# user-visible action rather than one per underlying command — a snapshot
+# across three configs is one prompt, not six. That is the whole reason this
+# file exists instead of the panel pkexec'ing snapper directly.
+#
+# Everything arrives as argv, never as a shell string, so nothing here is
+# spliced into a command line. Names are still validated: they become arguments
+# to snapper and systemctl, where a leading dash is read as an option.
+#
+# It writes what it is about to do to stdout as it goes, because the panel
+# shows that output verbatim in place of the terminal this replaces.
+
+set -o pipefail
+
+die() {
+  echo "$1" >&2
+  exit 1
+}
+
+# Same shape the status helper accepts, and the only names snapper can have.
+safe_name() {
+  [[ $1 =~ ^[A-Za-z0-9._@:+][A-Za-z0-9._@:+-]*$ ]]
+}
+
+safe_number() {
+  [[ $1 =~ ^[0-9]+$ ]] && ((10#$1 > 0))
+}
+
+# A snapshot description is a label and nothing more. Control characters would
+# break the panel's single-line rows, and snapper stores whatever it is given.
+clean_text() {
+  tr -d '\000-\037\177' <<<"$1" | head -c 200
+}
+
+# The only units this will touch. Snapshots stop reaching the boot menu when one
+# of these is down, which is what makes repairing them a snapshot action at all;
+# it is not a reason to hand a GUI button a general systemctl.
+unit_allowed() {
+  case "$1" in
+  snapper-timeline.timer | snapper-cleanup.timer | snapper-boot.timer | limine-snapper-sync.service) return 0 ;;
+  *) return 1 ;;
+  esac
+}
+
+configs_all() {
+  snapper --jsonout list-configs 2>/dev/null |
+    jq -r '.configs[]? | .config' |
+    while read -r name; do
+      safe_name "$name" && echo "$name"
+    done
+}
+
+config_exists() {
+  configs_all | grep -qxF "$1"
+}
+
+((EUID == 0)) || die "omarchy-snapshots-admin must run as root"
+command -v snapper >/dev/null 2>&1 || die "snapper is not installed"
+command -v jq >/dev/null 2>&1 || die "jq is not installed"
+
+COMMAND="${1:-}"
+[[ -n $COMMAND ]] || die "usage: omarchy-snapshots-admin <create|delete|grant|cleanup|unit|restore-kernels>"
+shift
+
+case "$COMMAND" in
+
+# create <description> [config]
+#
+# With no config, every config gets a snapshot — the same shape as
+# `omarchy-snapshot create`, so an update snapshot taken from here is
+# indistinguishable from one Omarchy took itself.
+create)
+  DESC=$(clean_text "${1:-}")
+  [[ -n $DESC ]] || DESC=$(omarchy-version 2>/dev/null || echo manual)
+  TARGET="${2:-}"
+
+  if [[ -n $TARGET ]]; then
+    safe_name "$TARGET" || die "unexpected characters in the config name"
+    config_exists "$TARGET" || die "no such snapper config: $TARGET"
+    mapfile -t CONFIGS <<<"$TARGET"
+  else
+    mapfile -t CONFIGS < <(configs_all)
+  fi
+
+  ((${#CONFIGS[@]} > 0)) || die "no snapper configs found, so no snapshot was created"
+
+  rc=0
+  for config in "${CONFIGS[@]}"; do
+    echo "Creating a snapshot of $config…"
+    if snapper -c "$config" create -c number -d "$DESC"; then
+      # Same cleanup omarchy-snapshot runs, so a manual snapshot is subject to
+      # the config's NUMBER_LIMIT like any other rather than accumulating.
+      snapper -c "$config" cleanup number || true
+    else
+      echo "Could not snapshot $config" >&2
+      rc=1
+    fi
+  done
+  echo "Done. Snapshots can be selected during boot."
+  exit "$rc"
+  ;;
+
+# delete <config> <number>
+delete)
+  CONFIG="${1:-}"
+  NUMBER="${2:-}"
+  safe_name "$CONFIG" || die "unexpected characters in the config name"
+  safe_number "$NUMBER" || die "not a snapshot number: $NUMBER"
+  config_exists "$CONFIG" || die "no such snapper config: $CONFIG"
+  echo "Deleting snapshot $NUMBER from $CONFIG…"
+  snapper -c "$CONFIG" delete -- "$NUMBER" || exit $?
+  echo "Snapshot $NUMBER deleted."
+  ;;
+
+# grant <config> <user>
+#
+# snapper shows a config only to the users in its ALLOW_USERS, and SYNC_ACL puts
+# an ACL on .snapshots so the panel then reads it with no privilege at all.
+# The user is appended: set-config replaces the whole list, and silently
+# dropping another user's access is not what "grant me read access" asked for.
+grant)
+  CONFIG="${1:-}"
+  USERNAME="${2:-}"
+  safe_name "$CONFIG" || die "unexpected characters in the config name"
+  safe_name "$USERNAME" || die "unexpected characters in the user name"
+  config_exists "$CONFIG" || die "no such snapper config: $CONFIG"
+  id -u -- "$USERNAME" >/dev/null 2>&1 || die "no such user: $USERNAME"
+
+  CURRENT=$(snapper --jsonout -c "$CONFIG" get-config 2>/dev/null | jq -r '.ALLOW_USERS // ""')
+  MERGED=$(tr ' ,' '\n\n' <<<"$CURRENT $USERNAME" | grep -v '^$' | awk '!seen[$0]++' | paste -sd' ')
+
+  echo "Setting ALLOW_USERS=$MERGED SYNC_ACL=yes on $CONFIG…"
+  snapper -c "$CONFIG" set-config -- "ALLOW_USERS=$MERGED" "SYNC_ACL=yes" || exit $?
+  echo "$USERNAME can now read the $CONFIG config."
+  ;;
+
+# cleanup <config> <number|timeline>
+cleanup)
+  CONFIG="${1:-}"
+  ALGO="${2:-number}"
+  safe_name "$CONFIG" || die "unexpected characters in the config name"
+  config_exists "$CONFIG" || die "no such snapper config: $CONFIG"
+  [[ $ALGO == number || $ALGO == timeline ]] || die "unknown cleanup algorithm: $ALGO"
+  echo "Running the $ALGO cleanup on $CONFIG…"
+  snapper -c "$CONFIG" cleanup "$ALGO" || exit $?
+  echo "Cleanup finished."
+  ;;
+
+# unit <unit-name>
+#
+# enable --now, not start: a timer that comes back only until the next reboot
+# has not been repaired, and the panel would go green on a machine that is
+# still one reboot away from taking no snapshots.
+unit)
+  UNIT="${1:-}"
+  unit_allowed "$UNIT" || die "not a snapshot unit: $UNIT"
+  echo "Enabling and starting $UNIT…"
+  systemctl enable --now -- "$UNIT" || exit $?
+  systemctl --no-pager --lines=0 status -- "$UNIT" 2>/dev/null | head -n 3
+  ;;
+
+# restore-kernels <number>
+#
+# The only part of a limine restore that is scriptable. It copies that
+# snapshot's kernel and initramfs back into /boot and touches nothing else, so
+# it is the fix for a machine that boots the running system with the wrong
+# kernel — not a rollback, and it never reboots anything.
+restore-kernels)
+  NUMBER="${1:-}"
+  safe_number "$NUMBER" || die "not a snapshot number: $NUMBER"
+  command -v limine-snapper-restore >/dev/null 2>&1 || die "limine-snapper-restore is not installed"
+  echo "Restoring kernels from snapshot $NUMBER…"
+  limine-snapper-restore --kernels "$NUMBER" || exit $?
+  echo "Kernels restored from snapshot $NUMBER."
+  ;;
+
+*)
+  die "unknown command: $COMMAND"
+  ;;
+esac

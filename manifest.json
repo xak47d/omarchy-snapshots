@@ -1,11 +1,11 @@
 {
   "schemaVersion": 1,
-  "id": "ianswope.snapshots",
+  "id": "xak47d.snapshots",
   "name": "Snapshots",
-  "version": "0.1.2",
-  "author": "Ian Swope",
+  "version": "0.2.0",
+  "author": "xak47d, forked from Ian Swope's omarchy-snapshots",
   "license": "MIT",
-  "description": "Snapper snapshots in the Omarchy bar: whether this machine can actually be rolled back, and one keystroke to browse a snapshot and recover a file.",
+  "description": "Snapper snapshots in the Omarchy bar: whether this machine can actually be rolled back, and every repair and action done in the panel rather than in a terminal.",
   "kinds": [
     "bar-widget"
   ],
@@ -14,7 +14,7 @@
   },
   "barWidget": {
     "displayName": "Snapshots",
-    "description": "Snapper snapshot health per config, with snapshot browsing, creation, deletion, and the limine restore tool.",
+    "description": "Snapper snapshot health per config, with browsing, creation, deletion, kernel restore, and one-press repair of the timers a rollback depends on.",
     "category": "System",
     "allowMultiple": false,
     "defaultSection": "right",

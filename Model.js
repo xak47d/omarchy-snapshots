@@ -15,8 +15,45 @@ function emptyStatus() {
     user: "",
     configs: [],
     units: {},
-    limine: { confPresent: false, bootReadable: false, restoreMethod: "", limitUsagePercent: 0 }
+    limine: { confPresent: false, bootReadable: false, restoreMethod: "", limitUsagePercent: 0 },
+    tools: emptyTools()
   }
+}
+
+// What the panel is allowed to offer. Defaults are all-false so a status
+// document from an older helper, or one cut short by fail_json, disables the
+// privileged actions rather than offering buttons that cannot work.
+function emptyTools() {
+  return {
+    pkexec: false,
+    adminPath: "",
+    adminPresent: false,
+    adminSafe: false,
+    limineRestore: false,
+    omarchySnapshot: false,
+    terminal: false,
+    fileManager: false,
+    clipboard: false
+  }
+}
+
+function parseTools(raw) {
+  var tools = emptyTools()
+  if (!raw || typeof raw !== "object") return tools
+  Object.keys(tools).forEach(function(key) {
+    tools[key] = key === "adminPath" ? sanitizePath(raw[key]) : raw[key] === true
+  })
+  return tools
+}
+
+// A path is not display text: sanitize() strips the characters that make Qt
+// treat a string as markup, which would silently corrupt a directory name. The
+// panel only ever compares this one, so keep it whole and reject the shapes
+// that are not a path at all.
+function sanitizePath(value) {
+  var s = String(value === undefined || value === null ? "" : value)
+  if (s.indexOf("\u0000") >= 0 || s.length > 4096) return ""
+  return s.charAt(0) === "/" ? s : ""
 }
 
 // Everything snapper hands back is untrusted text. A snapshot description is
@@ -47,17 +84,17 @@ function sanitize(value) {
   return s
 }
 
-// Names that will be spliced into a shell command string must be checked, not
-// merely sanitized: sanitize() exists to stop markup reaching a renderer and
-// deliberately leaves shell metacharacters alone. snapper config names are
-// filenames under a root-owned directory, so this is not a likely attack path,
-// but a name is data and the check is one line.
-// A leading dash would be read as an option by snapper, so the first character
-// is restricted separately, matching the same check in bin/. Commands that take
-// this name also terminate their options before any positional argument.
-function isSafeName(value) {
+// The terminal fallback is the one path that still needs a command *string*:
+// omarchy-launch-floating-terminal-with-presentation takes one. Quote properly
+// rather than refusing anything unproven — a single-quoted word is opaque to
+// the shell, and the embedded-quote case is the standard '"'"' dance.
+function shellQuote(value) {
   var s = String(value === undefined || value === null ? "" : value)
-  return /^[A-Za-z0-9._@:+][A-Za-z0-9._@:+-]*$/.test(s)
+  return "'" + s.split("'").join("'\\''") + "'"
+}
+
+function shellJoin(argv) {
+  return (argv || []).map(shellQuote).join(" ")
 }
 
 function sanitizeConfig(config) {
@@ -92,6 +129,7 @@ function parseStatus(raw) {
     status.configs = (Array.isArray(parsed.configs) ? parsed.configs : []).map(sanitizeConfig)
     status.units = parsed.units && typeof parsed.units === "object" ? parsed.units : {}
     if (parsed.limine && typeof parsed.limine === "object") status.limine = parsed.limine
+    status.tools = parseTools(parsed.tools)
     return status
   } catch (e) {
     var broken = emptyStatus()
@@ -134,19 +172,22 @@ function health(status) {
   // Snapshots that exist but cannot be booted into are not a recovery plan.
   var sync = unit(status, "limine-snapper-sync.service")
   if (sync.present && sync.active !== "active") {
-    issues.push({ level: "critical", text: "limine-snapper-sync is not running — new snapshots will not reach the boot menu" })
+    issues.push({ level: "critical", unit: sync.unit,
+      text: "limine-snapper-sync is not running — new snapshots will not reach the boot menu" })
   }
 
   var timeline = unit(status, "snapper-timeline.timer")
   var wantsTimeline = readable.some(function(c) { return c.config && c.config.timelineCreate })
   if (wantsTimeline && timeline.present && timeline.active !== "active") {
-    issues.push({ level: "critical", text: "snapper-timeline.timer is not running — no new timeline snapshots" })
+    issues.push({ level: "critical", unit: timeline.unit,
+      text: "snapper-timeline.timer is not running — no new timeline snapshots" })
   }
 
   var cleanup = unit(status, "snapper-cleanup.timer")
   var wantsCleanup = readable.some(function(c) { return c.config && c.config.timelineCleanup })
   if (wantsCleanup && cleanup.present && cleanup.active !== "active") {
-    issues.push({ level: "warn", text: "snapper-cleanup.timer is not running — old snapshots will pile up" })
+    issues.push({ level: "warn", unit: cleanup.unit,
+      text: "snapper-cleanup.timer is not running — old snapshots will pile up" })
   }
 
   // A timeline config whose newest snapshot is hours old means the timer is
@@ -172,7 +213,8 @@ function health(status) {
     configs.forEach(function(c) {
       var used = Number(c.usedPercent || 0)
       if (used >= ceiling) {
-        issues.push({ level: "warn", text: c.subvolume + " is " + used + "% full — past the " + ceiling + "% boot-entry ceiling" })
+        issues.push({ level: "warn", cleanupConfig: c.name,
+          text: c.subvolume + " is " + used + "% full — past the " + ceiling + "% boot-entry ceiling" })
       }
     })
   }
@@ -243,8 +285,17 @@ function totalSnapshots(status) {
 // cannot be read, the single row that offers to fix that; then the two actions.
 // Every entry carries its own navIndex, so the view never has to recompute
 // offsets while grouping rows back under their config headers.
-function navItems(status, perConfigLimit) {
+function navItems(status, perConfigLimit, issues) {
   var items = []
+
+  // A reported fault that has a one-command fix goes in the cursor's path,
+  // ahead of the snapshot list. The panel used to print these as text and
+  // leave the repair to the reader; a stopped timer is the one thing in here
+  // that is actually urgent, so it should be the easiest thing to act on.
+  fixableIssues(issues).forEach(function(i) {
+    items.push({ kind: "fix", config: i.cleanupConfig || "", unit: i.unit || "",
+                 cleanupConfig: i.cleanupConfig || "", level: i.level, text: i.text })
+  })
 
   ;(status.configs || []).forEach(function(c) {
     if (!c.readable) {
@@ -274,6 +325,20 @@ function navItems(status, perConfigLimit) {
 
   for (var n = 0; n < items.length; n++) items[n].navIndex = n
   return items
+}
+
+// The issues the panel can offer to repair, in the order health() found them.
+// Everything else it reports is either information (a config nobody granted
+// access to) or a condition no single command fixes (a full filesystem).
+function fixableIssues(issues) {
+  return (issues || []).filter(function(i) { return i && (i.unit || i.cleanupConfig) })
+}
+
+// The faults the panel prints as text: the ones with no button next to them.
+function plainIssues(issues) {
+  return (issues || []).filter(function(i) {
+    return i && !i.unit && !i.cleanupConfig && (i.level === "critical" || i.level === "warn")
+  })
 }
 
 // The rows belonging to one config, in draw order, with their navIndex intact.
