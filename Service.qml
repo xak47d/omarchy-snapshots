@@ -116,6 +116,9 @@ Item {
     return "privileged actions are unavailable"
   }
 
+  readonly property string kernelsUnavailable: status.boot.backend === "systemd-boot"
+    ? "Not needed on systemd-boot — each snapshot's boot entry has its own kernel"
+    : "limine-snapper-restore is not installed"
   readonly property bool canRestoreKernels: tools.limineRestore === true
 
   // The action currently running, and what it has printed so far. The panel
@@ -222,7 +225,7 @@ Item {
   function restoreKernels(number) {
     if (!(number > 0)) return
     if (!canRestoreKernels) {
-      actionStatus = "limine-snapper-restore is not installed"
+      actionStatus = kernelsUnavailable
       actionStatusTimer.restart()
       return
     }
@@ -259,6 +262,10 @@ Item {
   // still one reboot away from taking no snapshots.
   function enableUnit(unitName) {
     if (!unitName) return
+    if (unitName === "omarchy-boot-sync.service") {
+      runAdmin(["unit", unitName], "Publishing boot entries")
+      return
+    }
     runAdmin(["unit", unitName], "Enabling " + unitName)
   }
 
@@ -276,7 +283,7 @@ Item {
 
   function browse(row) {
     if (!row || !row.path) return
-    Quickshell.execDetached(["uwsm-app", "--", "nautilus", row.path])
+    Quickshell.execDetached(["uwsm-app", "--", "xdg-open", row.path])
     actionStatus = "Opened snapshot " + row.number
     actionStatusTimer.restart()
   }

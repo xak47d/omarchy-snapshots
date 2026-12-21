@@ -7,6 +7,10 @@
 // a scare it will clear within the hour.
 var STALE_WARN_SEC = 6 * 3600
 
+// A new snapshot's boot entry is built in the background; give it time before
+// calling it missing.
+var BOOT_ENTRY_GRACE_SEC = 5 * 60
+
 function emptyStatus() {
   return {
     ok: false,
@@ -16,6 +20,7 @@ function emptyStatus() {
     configs: [],
     units: {},
     limine: { confPresent: false, bootReadable: false, restoreMethod: "", limitUsagePercent: 0 },
+    boot: emptyBoot(),
     tools: emptyTools()
   }
 }
@@ -35,6 +40,19 @@ function emptyTools() {
     fileManager: false,
     clipboard: false
   }
+}
+
+function emptyBoot() {
+  return { backend: "", entriesReadable: false, entries: [] }
+}
+
+function parseBoot(raw) {
+  var boot = emptyBoot()
+  if (!raw || typeof raw !== "object") return boot
+  boot.backend = sanitize(raw.backend)
+  boot.entriesReadable = raw.entriesReadable === true
+  boot.entries = (Array.isArray(raw.entries) ? raw.entries : []).map(Number)
+  return boot
 }
 
 function parseTools(raw) {
@@ -129,6 +147,7 @@ function parseStatus(raw) {
     status.configs = (Array.isArray(parsed.configs) ? parsed.configs : []).map(sanitizeConfig)
     status.units = parsed.units && typeof parsed.units === "object" ? parsed.units : {}
     if (parsed.limine && typeof parsed.limine === "object") status.limine = parsed.limine
+    status.boot = parseBoot(parsed.boot)
     status.tools = parseTools(parsed.tools)
     return status
   } catch (e) {
@@ -174,6 +193,19 @@ function health(status) {
   if (sync.present && sync.active !== "active") {
     issues.push({ level: "critical", unit: sync.unit,
       text: "limine-snapper-sync is not running — new snapshots will not reach the boot menu" })
+  }
+
+  // systemd-boot has no daemon to watch, but its entries are listed, so check
+  // the newest root snapshot against them.
+  if (status.boot && status.boot.backend === "systemd-boot" && status.boot.entriesReadable) {
+    readable.forEach(function(c) {
+      if (c.subvolume !== "/") return
+      var latest = newestSnapshot(c)
+      if (!latest || status.now - Number(latest.epoch) < BOOT_ENTRY_GRACE_SEC) return
+      if (status.boot.entries.indexOf(Number(latest.number)) >= 0) return
+      issues.push({ level: "critical", unit: "omarchy-boot-sync.service",
+        text: "snapshot " + latest.number + " has no boot entry — it cannot be booted into" })
+    })
   }
 
   var timeline = unit(status, "snapper-timeline.timer")

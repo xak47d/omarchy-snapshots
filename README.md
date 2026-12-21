@@ -27,6 +27,9 @@ a rollback. This widget puts that state in the bar.
   `limine-snapper-sync` has stopped (new snapshots will not reach the boot menu,
   which is where a rollback is chosen), or when `snapper-timeline.timer` has
   stopped taking them in the first place.
+- **systemd-boot too** — on machines Omarchy boots with systemd-boot, the newest
+  root snapshot is checked against the published boot entries, and the bar turns
+  urgent if it has none. The fix row runs `omarchy-boot-sync` again.
 - **Quieter problems** — cleanup timer stopped, a timeline config that has
   recorded nothing for hours, or a filesystem past the usage ceiling at which
   `limine-snapper-sync` stops adding boot entries.
@@ -235,7 +238,7 @@ All three are editable from the widget's settings in the bar, or in
 | `polkit` (`pkexec`) | privileged actions in the panel; without it they open a terminal |
 | `limine-snapper-sync` | boot-menu health; absent is fine and never warned about |
 | `limine-snapper-restore` | restoring, and kernel restore |
-| `nautilus` | browsing a snapshot (**enter**) |
+| `xdg-open` | browsing a snapshot (**enter**) |
 | `wl-clipboard` | copying a path (**y**) |
 | `omarchy-snapshot` | the restore tool |
 
@@ -264,3 +267,8 @@ sudo ~/.config/omarchy/plugins/xak47d.snapshots/bin/omarchy-snapshots-admin
 ## License
 
 MIT — see [LICENSE](LICENSE). Original work copyright Ian Swope.
+
+## Tests
+
+    node tests/model.test.js
+    tests/admin.test.sh   # stub commands only; touches nothing

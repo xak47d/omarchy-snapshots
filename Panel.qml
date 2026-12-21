@@ -121,7 +121,7 @@ Panel {
   function askKernels(item) {
     if (!item || item.kind !== "snapshot") return
     if (!snapshots.canRestoreKernels) {
-      snapshots.actionStatus = "limine-snapper-restore is not installed"
+      snapshots.actionStatus = snapshots.kernelsUnavailable
       return
     }
     confirmConfig = item.config
@@ -232,7 +232,8 @@ Panel {
     settings: root.settings
   }
 
-  IpcHandler {
+  // Answers once however many monitors have a bar.
+  ShellIpc {
     target: root.ipcTarget
     function open(): void { root.open() }
     function close(): void { root.close() }
@@ -493,14 +494,14 @@ Panel {
           label: "Restore from a snapshot…"
           // The one thing that still leaves the panel, and the row says so
           // rather than letting the terminal be a surprise.
-          hint: "opens the limine restore tool in a terminal"
+          hint: "opens the restore tool in a terminal"
           destructive: true
         }
 
         Text {
           textFormat: Text.PlainText
           width: parent.width
-          text: "enter browse · y copy · x delete · c create · shift+K kernels · shift+R restore"
+          text: "enter browse · y copy · x delete · c create · " + (snapshots.canRestoreKernels ? "shift+K kernels · " : "") + "shift+R restore"
           color: Qt.darker(root.dim, 1.15)
           font.family: root.fontFamily
           font.pixelSize: Style.font.caption

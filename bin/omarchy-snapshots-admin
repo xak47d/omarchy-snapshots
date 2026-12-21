@@ -41,7 +41,7 @@ clean_text() {
 # it is not a reason to hand a GUI button a general systemctl.
 unit_allowed() {
   case "$1" in
-  snapper-timeline.timer | snapper-cleanup.timer | snapper-boot.timer | limine-snapper-sync.service) return 0 ;;
+  snapper-timeline.timer | snapper-cleanup.timer | snapper-boot.timer | limine-snapper-sync.service | omarchy-boot-sync.service) return 0 ;;
   *) return 1 ;;
   esac
 }
@@ -158,6 +158,13 @@ cleanup)
 unit)
   UNIT="${1:-}"
   unit_allowed "$UNIT" || die "not a snapshot unit: $UNIT"
+  # A one-shot with nothing to enable: running it again is the repair.
+  if [[ $UNIT == omarchy-boot-sync.service ]]; then
+    echo "Publishing snapshot boot entries…"
+    systemctl start -- "$UNIT" || exit $?
+    echo "Boot entries published."
+    exit 0
+  fi
   echo "Enabling and starting $UNIT…"
   systemctl enable --now -- "$UNIT" || exit $?
   systemctl --no-pager --lines=0 status -- "$UNIT" 2>/dev/null | head -n 3

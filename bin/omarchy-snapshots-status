@@ -148,7 +148,7 @@ unit_json() {
 }
 
 units_json=$(jq -s 'map({key: .unit, value: .}) | from_entries' <<<"$(
-  for u in snapper-timeline.timer snapper-cleanup.timer snapper-boot.timer limine-snapper-sync.service; do
+  for u in snapper-timeline.timer snapper-cleanup.timer snapper-boot.timer limine-snapper-sync.service omarchy-boot-sync.service; do
     unit_json "$u"
   done
 )")
@@ -168,6 +168,23 @@ limine_json=$(jq -n \
   '{confPresent: $confPresent, bootReadable: $bootReadable,
     restoreMethod: $restoreMethod,
     limitUsagePercent: ($limitUsagePercent | tonumber? // 0)}')
+
+# ------------------------------------------------------------------ boot
+
+# On systemd-boot, omarchy-boot-sync publishes the snapshot entries and lists
+# them in a world-readable file, so there reachability can be checked outright:
+# PROFILE-ID <TAB> ENTRY-ID <TAB> TITLE.
+backend=$(omarchy-boot-backend 2>/dev/null || echo limine)
+entries_file="${OMARCHY_BOOT_STORE:-/var/lib/omarchy/boot}/entries"
+entries_readable=false
+entry_numbers="[]"
+if [[ -r $entries_file ]]; then
+  entries_readable=true
+  entry_numbers=$(sed -n 's/^snapshot-\([0-9]\+\)\t.*/\1/p' "$entries_file" | jq -s '.')
+fi
+boot_json=$(jq -n --arg backend "$backend" --argjson readable "$entries_readable" \
+  --argjson entries "$entry_numbers" \
+  '{backend: $backend, entriesReadable: $readable, entries: $entries}')
 
 # ----------------------------------------------------------------- tools
 
@@ -206,7 +223,7 @@ tools_json=$(jq -n \
   --argjson limineRestore "$(have limine-snapper-restore)" \
   --argjson omarchySnapshot "$(have omarchy-snapshot)" \
   --argjson terminal "$(have omarchy-launch-floating-terminal-with-presentation)" \
-  --argjson fileManager "$(have nautilus)" \
+  --argjson fileManager "$(have xdg-open)" \
   --argjson clipboard "$(have wl-copy)" \
   '{pkexec: $pkexec, adminPath: $adminPath, adminPresent: $adminPresent,
     adminSafe: $adminSafe, limineRestore: $limineRestore,
@@ -215,7 +232,7 @@ tools_json=$(jq -n \
 
 jq -n --argjson now "$NOW" --argjson configs "$configs_json" \
       --argjson units "$units_json" --argjson limine "$limine_json" \
-      --argjson tools "$tools_json" \
+      --argjson tools "$tools_json" --argjson boot "$boot_json" \
       --arg user "${USER:-$(id -un)}" \
   '{ok: true, error: "", now: $now, user: $user,
-    configs: $configs, units: $units, limine: $limine, tools: $tools}'
+    configs: $configs, units: $units, limine: $limine, boot: $boot, tools: $tools}'
