@@ -245,45 +245,18 @@ Panel {
     function level(): string { return snapshots.level }
   }
 
-  // Measures the count so the bar slot widens by exactly the text it will draw,
-  // rather than by a guessed constant that breaks at three digits.
-  TextMetrics {
-    id: countMetrics
-    font.family: root.fontFamily
-    font.pixelSize: Style.bar.iconFont
-    text: snapshots.barCountText
-  }
-
   BarIconButton {
     id: button
     anchors.fill: parent
     bar: root.bar
-    slotSize: Style.bar.iconSlot + (root.countVisible ? countMetrics.width + Style.space(3) : 0)
+    // The count goes through the button's own label: anything inside
+    // iconComponent is scaled to the icon size, so a count in there shrinks both.
+    labelText: root.countVisible ? snapshots.barCountText : ""
+    active: snapshots.level === "critical"
     iconComponent: Component {
-      // The row is centred on the icon canvas and allowed to overflow it, which
-      // keeps icon and count centred as one group in the widened slot.
-      Item {
-        Row {
-          anchors.centerIn: parent
-          spacing: Style.space(3)
-
-          SnapshotIcon {
-            anchors.verticalCenter: parent.verticalCenter
-            iconSize: Style.space(12)
-            color: root.barIconColor
-          }
-
-          Text {
-            textFormat: Text.PlainText
-            anchors.verticalCenter: parent.verticalCenter
-            visible: root.countVisible
-            text: snapshots.barCountText
-            color: root.barIconColor
-            font.family: root.fontFamily
-            font.pixelSize: Style.bar.iconFont
-            renderType: Text.NativeRendering
-          }
-        }
+      SnapshotIcon {
+        iconSize: Style.bar.iconSize
+        color: root.barIconColor
       }
     }
     onPressed: function(buttonCode) {

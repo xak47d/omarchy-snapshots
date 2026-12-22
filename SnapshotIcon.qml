@@ -1,58 +1,56 @@
 import QtQuick
+import QtQuick.Shapes
 import qs.Commons
 
-// A stack of cards receding up and to the right: copies of the same thing at
-// different points in time. Drawn with rounded rectangles rather than Shape
-// paths because the bar renders this around 12px, where a stroked outline turns
-// to mush. Three evenly-spaced horizontal bars were the first attempt and read
-// as a hamburger menu at that size, which is why the cards are offset on both
-// axes instead.
+// A rewind arrow around a solid block: going back to a saved copy. The block is
+// filled and the ring is a single heavy stroke because the bar draws this at
+// around 12px, where faint or thin detail disappears. Drawn on a 24-unit grid
+// and scaled by the path itself, so it stays sharp at any size.
 Item {
   id: root
 
   property real iconSize: Style.font.icon
   property color color: Color.foreground
-  // The cards behind the front one are depth, not content: keeping them faint
-  // is what stops the glyph reading as a solid block at small sizes.
-  property real tailOpacity: 0.45
+
+  readonly property real unit: iconSize / 24
 
   width: iconSize
   height: iconSize
   implicitWidth: iconSize
   implicitHeight: iconSize
 
-  readonly property real step: Math.max(1, Math.round(iconSize * 0.16))
-  readonly property real cardSize: iconSize - step * 2
+  Shape {
+    width: 24
+    height: 24
+    scale: root.unit
+    transformOrigin: Item.TopLeft
+    // Antialiases in the shader, so it needs no multisampled layer.
+    preferredRendererType: Shape.CurveRenderer
 
-  // Front card at the bottom-left, each earlier one stepped up and right.
-  Card {
-    depth: 2
-    cardOpacity: root.tailOpacity * 0.55
-  }
+    // Ring, open at the upper left where the arrowhead sits.
+    ShapePath {
+      strokeColor: root.color
+      strokeWidth: 2.3
+      fillColor: "transparent"
+      capStyle: ShapePath.RoundCap
+      joinStyle: ShapePath.RoundJoin
+      PathSvg { path: "M 2.6 12 A 9.4 9.4 0 1 0 12 2.6 A 9.8 9.8 0 0 0 5 5.4 L 2.6 7.8" }
+    }
 
-  Card {
-    depth: 1
-    cardOpacity: root.tailOpacity
-  }
+    ShapePath {
+      strokeColor: root.color
+      strokeWidth: 2.3
+      fillColor: "transparent"
+      capStyle: ShapePath.RoundCap
+      joinStyle: ShapePath.RoundJoin
+      PathSvg { path: "M 2.6 2.6 V 7.8 H 7.6" }
+    }
 
-  Card {
-    depth: 0
-    cardOpacity: 1.0
-  }
-
-  component Card: Rectangle {
-    property int depth: 0
-    property real cardOpacity: 1.0
-
-    x: root.step * depth
-    y: root.step * (2 - depth)
-    width: root.cardSize
-    height: root.cardSize
-    radius: Math.max(1, Math.round(root.iconSize * 0.14))
-    color: "transparent"
-    border.width: Math.max(1, Math.round(root.iconSize * 0.09))
-    border.color: root.color
-    opacity: cardOpacity
-    antialiasing: true
+    // The saved copy.
+    ShapePath {
+      strokeWidth: -1
+      fillColor: root.color
+      PathSvg { path: "M 11 9.2 H 14 A 1.8 1.8 0 0 1 15.8 11 V 14 A 1.8 1.8 0 0 1 14 15.8 H 11 A 1.8 1.8 0 0 1 9.2 14 V 11 A 1.8 1.8 0 0 1 11 9.2 Z" }
+    }
   }
 }
