@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "xak47d.snapshots",
   "name": "Snapshots",
-  "version": "0.3.0",
+  "version": "0.3.1",
   "author": "xak47d, forked from Ian Swope's omarchy-snapshots",
   "license": "MIT",
   "description": "Snapper snapshots in the Omarchy bar: whether this machine can actually be rolled back, and every repair and action done in the panel rather than in a terminal.",
